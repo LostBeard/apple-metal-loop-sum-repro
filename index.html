@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>A 64-bit sum in a loop, on Apple GPUs</title>
+<style>body{font:16px/1.5 system-ui;max-width:52rem;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:.8rem;overflow:auto;font-size:13px}td,th{padding:.2rem .8rem;text-align:left}</style></head><body>
+<h1>A 64-bit sum in a loop, on Apple GPUs</h1>
+<p>One thread, unsigned integers only. Two sums, s0 and s1, add the same counter in every iteration; s0 adds it once more after the loop.
+On Apple GPUs s1 comes out doubled. The right values are computed in JavaScript.</p>
+<pre id="env"></pre><h2 id="verdict">running...</h2><table id="t"></table><h3>WebGL2 vertex shader</h3><pre id="glsl"></pre><h3>WebGPU compute shader</h3><pre id="wgsl"></pre>
+<script>
+const GLSL = `#version 300 es
+uniform highp int u_n;
+flat out highp uvec2 r0;
+flat out highp uvec2 r1;
+void main() {
+  gl_Position = vec4(0.0);
+  uvec2 c = uvec2(0u), s0 = uvec2(0u), s1 = uvec2(0u);
+  for (int i = 0; i < u_n; i++) {
+    uint a = s0.x + c.x;
+    s0 = uvec2(a, s0.y + c.y + (a < c.x ? 1u : 0u));
+    uint b = s1.x + c.x;
+    s1 = uvec2(b, s1.y + c.y + (b < c.x ? 1u : 0u));
+    uint d = c.x + 16u;
+    c = uvec2(d, c.y + (d < 16u ? 1u : 0u));
+  }
+  uint e = s0.x + c.x;
+  r0 = uvec2(e, s0.y + c.y + (e < c.x ? 1u : 0u));
+  r1 = s1;
+}`;
+const WGSL = `@group(0) @binding(0) var<storage, read_write> o: array<u32, 4>; @group(0) @binding(1) var<storage, read> n: array<u32, 4>;
+@compute @workgroup_size(1) fn main() {
+  var c = vec2<u32>(0u); var s0 = vec2<u32>(0u); var s1 = vec2<u32>(0u);
+  let count = n[0];
+  for (var i = 0u; i < count; i++) {
+    let l0 = s0.x + c.x; s0 = vec2<u32>(l0, s0.y + c.y + select(0u, 1u, l0 < c.x));
+    let l1 = s1.x + c.x; s1 = vec2<u32>(l1, s1.y + c.y + select(0u, 1u, l1 < c.x));
+    let l2 = c.x + 16u; c = vec2<u32>(l2, c.y + select(0u, 1u, l2 < 16u));
+  }
+  let l3 = s0.x + c.x; s0 = vec2<u32>(l3, s0.y + c.y + select(0u, 1u, l3 < c.x));
+  o[0] = s0.x; o[1] = s0.y; o[2] = s1.x; o[3] = s1.y;
+}`;
+const COUNTS = [1, 2, 3, 200], $ = id => document.getElementById(id), want = n => [8 * n * (n - 1) + 16 * n, 8 * n * (n - 1)];
+$('glsl').textContent = GLSL; $('wgsl').textContent = WGSL; $('env').textContent = navigator.userAgent;
+function webgl() {
+  const gl = document.createElement('canvas').getContext('webgl2'); if (!gl) return null;
+  const x = gl.getExtension('WEBGL_debug_renderer_info'); $('env').textContent += '\n' + gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+  const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }, p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, GLSL)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float;\nvoid main() {}'));
+  gl.transformFeedbackVaryings(p, ['r0', 'r1'], gl.INTERLEAVED_ATTRIBS); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); gl.useProgram(p);
+  return COUNTS.map(n => { gl.uniform1i(gl.getUniformLocation(p, 'u_n'), n); const b = gl.createBuffer(); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, b); gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 16, gl.STREAM_READ);
+    const tf = gl.createTransformFeedback(); gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, b); gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, 1); gl.endTransformFeedback(); gl.disable(gl.RASTERIZER_DISCARD); gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    const u = new Uint32Array(4); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, b); gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, u); return [u[0], u[2]]; });
+}
+async function webgpu() {
+  const adapter = navigator.gpu && await navigator.gpu.requestAdapter(); if (!adapter) return null; const dev = await adapter.requestDevice(), U = GPUBufferUsage, out = [];
+  const pl = await dev.createComputePipelineAsync({ layout: 'auto', compute: { module: dev.createShaderModule({ code: WGSL }), entryPoint: 'main' } });
+  for (const n of COUNTS) { const o = dev.createBuffer({ size: 16, usage: U.STORAGE | U.COPY_SRC }), i = dev.createBuffer({ size: 16, usage: U.STORAGE | U.COPY_DST }), r = dev.createBuffer({ size: 16, usage: U.MAP_READ | U.COPY_DST });
+    dev.queue.writeBuffer(i, 0, new Uint32Array([n, 0, 0, 0])); const g = dev.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: o } }, { binding: 1, resource: { buffer: i } }] });
+    const e = dev.createCommandEncoder(), c = e.beginComputePass(); c.setPipeline(pl); c.setBindGroup(0, g); c.dispatchWorkgroups(1); c.end(); e.copyBufferToBuffer(o, 0, r, 0, 16); dev.queue.submit([e.finish()]);
+    await r.mapAsync(GPUMapMode.READ); const u = new Uint32Array(r.getMappedRange()); out.push([u[0], u[2]]); }
+  return out;
+}
+(async () => { let bad = 0, html = '<tr><th></th><th>iterations</th><th>s0 (right)</th><th>s1 (right)</th><th></th></tr>';
+  for (const [name, run] of [['WebGL2', webgl], ['WebGPU', webgpu]]) { let got; try { got = await run(); } catch (e) { html += `<tr><td>${name}</td><td colspan=4>error: ${e.message}</td></tr>`; continue; }
+    if (!got) { html += `<tr><td>${name}</td><td colspan=4>not available</td></tr>`; continue; }
+    got.forEach(([a, b], k) => { const w = want(COUNTS[k]), ok = a === w[0] && b === w[1]; if (!ok) bad++; html += `<tr><td>${name}</td><td>${COUNTS[k]}</td><td>${a} (${w[0]})</td><td>${b} (${w[1]})</td><td>${ok ? 'right' : '<b>WRONG</b>'}</td></tr>`; }); }
+  $('t').innerHTML = html; $('verdict').textContent = bad ? `BUG: ${bad} results wrong` : 'All results right'; document.title = 'done'; })();
+</script></body></html>
