@@ -7,6 +7,10 @@ comes out exactly doubled (200 iterations: 636800 instead of 318400). `s0` is ri
 - **`main.swift`**: plain Metal, no browser. `swiftc -O main.swift -o repro && ./repro`; the Actions tab runs it on GitHub's Macs.
 - **`index.html`**: the same loop in WebGL2 and WebGPU. Open it in a browser on an Apple device.
 
+Reported: [Chromium 597851530](https://issues.chromium.org/issues/597851530).
+
+Live page: https://lostbeard.github.io/apple-metal-loop-sum-repro/
+
 ## Results
 
 | Where | Device | Result |
