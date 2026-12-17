@@ -1,0 +1,16 @@
+name: run
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  metal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sysctl -n machdep.cpu.brand_string; sw_vers -productVersion; xcodebuild -version | head -1
+      - run: swiftc -O main.swift -o repro && ./repro
